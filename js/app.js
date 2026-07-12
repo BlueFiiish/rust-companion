@@ -49,6 +49,7 @@ async function boot() {
     loadJSON('./data/craft.json').then(d => S.craft = d).catch(() => {}),
     loadJSON('./data/tech.json').then(d => S.tech = d).catch(() => {}),
     loadJSON('./data/recipes.json').then(d => S.recipes = d).catch(() => {}),
+    loadJSON('./data/wiki.json').then(d => { S.wiki = d; S._wikiByPath = Object.fromEntries(d.pages.map(p => [p.path, p])); }).catch(() => {}),
   ]);
   const start = (location.hash || '#items').slice(1);
   go(VIEWS.includes(start) ? start : 'items');
@@ -58,9 +59,9 @@ function showLoading() { app.innerHTML = `<div class="loading"><div class="spinn
 
 // ---------------- router ----------------
 function bindTabs() {
-  $$('.tab').forEach(t => t.addEventListener('click', () => go(t.dataset.view)));
+  $$('.tab').forEach(t => t.addEventListener('click', () => { if (t.dataset.view === 'wiki') S.wikiPage = null; go(t.dataset.view); }));
 }
-const VIEWS = ['items', 'tech', 'raid', 'recycle', 'farm', 'guides'];
+const VIEWS = ['items', 'tech', 'raid', 'recycle', 'farm', 'wiki'];
 function go(view) {
   if (!VIEWS.includes(view)) view = 'items';
   closeSheet();
@@ -68,7 +69,7 @@ function go(view) {
   if (location.hash.slice(1) !== view) location.hash = view;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.view === view));
   window.scrollTo(0, 0);
-  ({ items: viewItems, tech: viewTech, raid: viewRaid, recycle: viewRecycle, farm: viewFarm, guides: viewGuides }[view] || viewItems)();
+  ({ items: viewItems, tech: viewTech, raid: viewRaid, recycle: viewRecycle, farm: viewFarm, wiki: viewWiki }[view] || viewItems)();
 }
 window.addEventListener('hashchange', () => {
   const v = location.hash.slice(1);
@@ -181,6 +182,7 @@ function openItem(slug) {
   const rc = RARITY_COLOR[it.rarity] || '#7d766a';
   let techInfo = null;
   if (S.tech) for (const t of S.tech.trees) { const n = t.nodes.find(x => x.id === it.image_id); if (n) { techInfo = { level: t.level, label: t.label || ('WB' + t.level), total: techUnlockCost(t, it.image_id), cost: n.cost }; break; } }
+  const wikiPath = S.wiki ? S.wiki.aliases[it.name.toLowerCase()] : null;
   openSheet(`
     <div class="grabber"></div>
     <div class="detail-head">
@@ -197,6 +199,7 @@ function openItem(slug) {
       ${it.stackable && it.stackable > 1 ? `<span class="tag"><b>Stack:</b> ${it.stackable}</span>` : ''}
     </div>
     <div class="detail-links">
+      ${wikiPath ? `<div class="dl" data-wikigo="${esc(wikiPath)}">Full guide &amp; stats in Wiki <span class="arw">&#128214;</span></div>` : ''}
       ${techInfo ? `<div class="dl" data-tech="${techInfo.level}" data-techname="${esc(it.name)}">In Tech Tree — <b style="color:var(--amber)">${esc(techInfo.label)}</b> · ${techInfo.total.toLocaleString()} scrap to unlock <span class="arw">&#127993;</span></div>` : ''}
       <a class="dl" href="https://rusthelp.com/items/${esc(it.slug)}" target="_blank" rel="noopener">View full stats on RustHelp <span class="arw">&#8599;</span></a>
       ${it.category === 'Component' ? `<div class="dl" data-goto="recycle">Recycle yield <span class="arw">&#9851;</span></div>` : ''}
@@ -211,6 +214,7 @@ function openItem(slug) {
     if (S.view === 'items') renderFavStrip();
   });
   const gt = $('[data-goto]'); if (gt) gt.addEventListener('click', () => { closeSheet(); go('recycle'); });
+  const wg = $('[data-wikigo]'); if (wg) wg.addEventListener('click', () => { closeSheet(); S.wikiPage = null; go('wiki'); openWiki(wg.dataset.wikigo); });
   const tt = $('[data-tech]'); if (tt) tt.addEventListener('click', () => {
     const lv = +tt.dataset.tech, nm = tt.dataset.techname;
     closeSheet(); S.techLevel = lv; go('tech');
@@ -574,6 +578,105 @@ function viewGuides() {
       <p>This app is a fast field companion. The full 280-page Rust knowledge base (monuments, PvP recoil, base designs, raid methods, progression) lives in your Fiiiish Island vault — ask the <b>rust-guru</b> for anything not covered here.</p>
     </div>
     <div class="credit">Guide content from the Fiiiish Island vault, current to the Common Ground update (Jul 2026).</div>`;
+}
+
+// ================= WIKI (offline vault knowledge base) =================
+const WIKI_FOLDERS = [
+  { k: 'getting-started', n: 'Getting Started', i: '&#129517;' }, { k: 'monuments', n: 'Monuments', i: '&#127981;' },
+  { k: 'pvp', n: 'PvP & Weapons', i: '&#128299;' }, { k: 'raiding', n: 'Raiding', i: '&#128163;' },
+  { k: 'building', n: 'Building', i: '&#129521;' }, { k: 'crafting', n: 'Crafting', i: '&#128296;' },
+  { k: 'economy', n: 'Economy & Scrap', i: '&#9851;' }, { k: 'electricity', n: 'Electricity', i: '&#9889;' },
+  { k: 'farming', n: 'Farming & Food', i: '&#127793;' }, { k: 'events', n: 'Events & PvE', i: '&#128641;' },
+  { k: 'vehicles', n: 'Vehicles', i: '&#128663;' }, { k: 'keycards', n: 'Keycards', i: '&#128273;' },
+  { k: 'guides', n: 'Strategy Guides', i: '&#128218;' }, { k: 'meta', n: 'Meta', i: '&#128202;' },
+  { k: 'reference', n: 'Reference', i: '&#128209;' }, { k: 'updates', n: 'Patch Updates', i: '&#127381;' },
+  { k: 'root', n: 'Overview', i: '&#128196;' },
+];
+function viewWiki() {
+  const W = S.wiki; if (!W) return waitFor('wiki', viewWiki, 'wiki');
+  if (S.wikiPage) return renderWikiPage(S.wikiPage);
+  app.innerHTML = `
+    <div class="view-title">Rust Wiki <span class="wiki-count">${W.pages.length} pages &middot; offline</span></div>
+    <div class="view-sub">Your full Rust knowledge base &mdash; monuments, weapons, raiding, building, everything. Works with no internet.</div>
+    <div class="searchwrap"><div class="search"><span>&#128269;</span><input id="wq" type="search" placeholder="Search the whole wiki&hellip;" autocomplete="off"/></div></div>
+    <div id="wikiBody"></div>`;
+  $('#wq').addEventListener('input', e => renderWikiIndex(e.target.value));
+  renderWikiIndex('');
+}
+function wikiRow(p) { return `<button class="wiki-row" data-wiki="${esc(p.path)}">${esc(p.title)}<span class="wr-f">${esc(p.folder)}</span></button>`; }
+function renderWikiIndex(q) {
+  q = norm(q).trim(); const W = S.wiki, el = $('#wikiBody'); if (!el) return;
+  if (q) {
+    const hits = W.pages.map(p => {
+      const t = norm(p.title); let s = 99;
+      if (t === q) s = 0; else if (t.startsWith(q)) s = 1; else if (t.includes(q)) s = 2; else if (norm(p.body).includes(q)) s = 4;
+      return [s, p];
+    }).filter(x => x[0] < 99).sort((a, b) => a[0] - b[0] || a[1].title.localeCompare(b[1].title)).slice(0, 80).map(x => x[1]);
+    el.innerHTML = hits.length ? `<div class="count">${hits.length} result${hits.length > 1 ? 's' : ''}</div><div class="wiki-list">${hits.map(wikiRow).join('')}</div>` : `<div class="empty">No wiki pages match &ldquo;${esc(q)}&rdquo;.</div>`;
+  } else {
+    el.innerHTML = WIKI_FOLDERS.map(f => {
+      const ps = W.pages.filter(p => p.folder === f.k); if (!ps.length) return '';
+      return `<div class="wiki-folder"><h3>${f.i} ${f.n} <span>${ps.length}</span></h3><div class="wiki-list">${ps.map(wikiRow).join('')}</div></div>`;
+    }).join('');
+  }
+  el.querySelectorAll('[data-wiki]').forEach(a => a.addEventListener('click', () => openWiki(a.dataset.wiki)));
+}
+function openWiki(path) { S.wikiPage = path; window.scrollTo(0, 0); renderWikiPage(path); }
+function renderWikiPage(path) {
+  const p = S._wikiByPath[path]; if (!p) { S.wikiPage = null; return viewWiki(); }
+  app.innerHTML = `
+    <button class="wiki-back" id="wikiBack">&lsaquo; All wiki</button>
+    <article class="wiki-article">${mdToHtml(p.body)}</article>
+    <div class="credit">From your Fiiiish Island vault &middot; projects/rust/${esc(path)}.md</div>`;
+  $('#wikiBack').addEventListener('click', () => { S.wikiPage = null; viewWiki(); });
+  app.querySelectorAll('[data-wl]').forEach(a => a.addEventListener('click', () => {
+    const t = S.wiki.aliases[a.dataset.wl.toLowerCase()]; if (t) openWiki(t); else { const q = $('#wq'); }
+  }));
+}
+
+// compact markdown renderer for the vault pages
+function mdEsc(s) { return s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+function mdInline(s) {
+  s = mdEsc(s);
+  s = s.replace(/`([^`]+)`/g, (m, c) => `<code>${c}</code>`);
+  s = s.replace(/!\[[^\]]*\]\([^)]+\)/g, '');
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, (m, t, u) => `<a href="${u}" target="_blank" rel="noopener">${t}</a>`);
+  s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, name, disp) => `<a class="wl" data-wl="${mdEsc(name.trim())}">${mdEsc((disp || name).trim())}</a>`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+  return s;
+}
+function mdToHtml(md) {
+  const lines = md.split(/\r?\n/); let html = ''; let i = 0;
+  const list = (items, ord) => items.length ? `<${ord ? 'ol' : 'ul'}>${items.map(x => `<li>${mdInline(x)}</li>`).join('')}</${ord ? 'ol' : 'ul'}>` : '';
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    const h = line.match(/^(#{1,6})\s+(.+)$/);
+    if (h) { const lv = Math.min(h[1].length + 1, 6); html += `<h${lv}>${mdInline(h[2])}</h${lv}>`; i++; continue; }
+    if (/^(-{3,}|\*{3,})$/.test(line.trim())) { html += '<hr/>'; i++; continue; }
+    if (line.trim().startsWith('|') && i + 1 < lines.length && lines[i + 1].includes('-') && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+      const header = line.split('|').slice(1, -1).map(c => c.trim()); i += 2; const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) { rows.push(lines[i].split('|').slice(1, -1).map(c => c.trim())); i++; }
+      html += `<div class="scrollx"><table class="t"><thead><tr>${header.map(c => `<th>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${mdInline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+      continue;
+    }
+    if (line.startsWith('>')) {
+      const buf = []; let title = null;
+      const first = line.replace(/^>\s?/, ''); const cm = first.match(/^\[!(\w+)\]\s*(.*)$/);
+      if (cm) { title = cm[2] || cm[1]; } else if (first.trim()) buf.push(first);
+      i++;
+      while (i < lines.length && lines[i].startsWith('>')) { const t = lines[i].replace(/^>\s?/, ''); if (t.trim()) buf.push(t); i++; }
+      html += `<blockquote>${title ? `<div class="callout-title">${mdInline(title)}</div>` : ''}${buf.map(x => `<p>${mdInline(x)}</p>`).join('')}</blockquote>`;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) { const items = []; while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*]\s+/, '')); i++; } html += list(items, false); continue; }
+    if (/^\s*\d+\.\s+/.test(line)) { const items = []; while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+\.\s+/, '')); i++; } html += list(items, true); continue; }
+    const para = [line]; i++;
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|>|\s*[-*]\s|\s*\d+\.\s|\||(-{3,}$))/.test(lines[i])) { para.push(lines[i]); i++; }
+    html += `<p>${mdInline(para.join(' '))}</p>`;
+  }
+  return html;
 }
 
 // ---------------- detail sheet ----------------

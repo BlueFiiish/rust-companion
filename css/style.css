@@ -262,6 +262,33 @@ table.t tr:last-child td { border-bottom: none; }
 .tt-legend .dot.avail { background: #211d18; border-color: #5a5245; }
 .tt-legend .dot.locked { background: #211d18; border-color: #3a352d; opacity: .5; }
 
+/* ---- wiki ---- */
+.wiki-count { font-size: 12px; font-weight: 600; color: var(--txt3); margin-left: 6px; }
+.wiki-folder { margin-bottom: 18px; }
+.wiki-folder h3 { font-size: 14px; margin: 0 2px 8px; display: flex; align-items: center; gap: 7px; }
+.wiki-folder h3 span { font-size: 11px; color: var(--txt3); background: var(--bg3); border-radius: 999px; padding: 2px 8px; margin-left: auto; }
+.wiki-list { display: flex; flex-direction: column; gap: 6px; }
+.wiki-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 13px; color: var(--txt); font-size: 14px; font-weight: 500; cursor: pointer; }
+.wiki-row:active { border-color: var(--rust); }
+.wiki-row .wr-f { font-size: 10px; color: var(--txt3); text-transform: uppercase; letter-spacing: .3px; flex: 0 0 auto; }
+.wiki-back { background: var(--bg3); border: 1px solid var(--line2); color: var(--txt); border-radius: 9px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: 14px; }
+.wiki-back:active { border-color: var(--rust); }
+.wiki-article { font-size: 15px; line-height: 1.6; color: var(--txt); }
+.wiki-article h2 { font-size: 22px; margin: 4px 0 12px; }
+.wiki-article h3 { font-size: 17px; margin: 22px 0 8px; color: #fff; }
+.wiki-article h4 { font-size: 15px; margin: 18px 0 6px; color: var(--amber); }
+.wiki-article p { margin: 10px 0; color: var(--txt); }
+.wiki-article ul, .wiki-article ol { margin: 10px 0 10px 22px; }
+.wiki-article li { margin: 5px 0; }
+.wiki-article code { background: var(--bg3); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 13px; font-family: ui-monospace, monospace; color: var(--amber); }
+.wiki-article hr { border: none; border-top: 1px solid var(--line); margin: 18px 0; }
+.wiki-article table.t { margin: 12px 0; }
+.wiki-article blockquote { border-left: 3px solid var(--amber); background: rgba(217,134,31,.07); border-radius: 0 8px 8px 0; padding: 8px 14px; margin: 12px 0; }
+.wiki-article blockquote p { margin: 4px 0; font-size: 14px; color: var(--txt2); }
+.wiki-article .callout-title { font-weight: 700; color: var(--amber); margin-bottom: 4px; }
+.wiki-article a { color: var(--amber); }
+.wiki-article a.wl { color: var(--blue); border-bottom: 1px dotted var(--blue); cursor: pointer; }
+
 .loading { text-align: center; color: var(--txt3); padding: 60px 20px; }
 .spinner { width: 30px; height: 30px; border: 3px solid var(--line); border-top-color: var(--rust); border-radius: 50%; margin: 0 auto 14px; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
