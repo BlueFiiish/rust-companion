@@ -15,6 +15,21 @@ const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 // ---------------- data load ----------------
 async function loadJSON(p) { const r = await fetch(p); if (!r.ok) throw new Error(p); return r.json(); }
 
+// Wait for a lazily-loaded dataset, with a hard retry cap so a failed fetch can't spin forever.
+const RETRY = {};
+function waitFor(key, view, label) {
+  if (S[key]) { RETRY[key] = 0; return view(); }
+  RETRY[key] = (RETRY[key] || 0) + 1;
+  if (RETRY[key] > 40) { // ~10s
+    RETRY[key] = 0;
+    app.innerHTML = `<div class="empty">Couldn't load ${label}. Check your connection.<br><button class="btn" style="max-width:220px;margin:16px auto 0" onclick="location.reload()">Reload</button></div>`;
+    loadJSON('./data/' + key + '.json').then(d => { S[key] = d; if (S.view === key) view(); }).catch(() => {});
+    return;
+  }
+  app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading ${label}…</div>`;
+  setTimeout(() => { if (S.view === key) view(); }, 250);
+}
+
 async function boot() {
   bindTabs();
   showLoading();
@@ -117,7 +132,6 @@ const RARITY_COLOR = { None: '#7d766a', Common: '#9aa0a6', Uncommon: '#6ab04c', 
 function openItem(slug) {
   const it = S.items.find(i => i.slug === slug); if (!it) return;
   const rc = RARITY_COLOR[it.rarity] || '#7d766a';
-  const relatedRaid = S.raid && S.raid.targets.find(t => norm(t.name).includes(norm(it.name)) || norm(it.name).includes(norm(t.name.split(' ')[0])));
   openSheet(`
     <div class="grabber"></div>
     <div class="detail-head">
@@ -145,13 +159,13 @@ function openItem(slug) {
 // ================= RAID =================
 function viewRaid() {
   const R = S.raid;
-  if (!R) { app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading raid data…</div>`; return setTimeout(viewRaid, 250); }
+  if (!R) return waitFor('raid', viewRaid, 'raid data');
   const spb = R.sulfurPerBoom, lab = R.labels;
   const groups = [...new Set(R.targets.map(t => t.group))];
   app.innerHTML = `
     <div class="view-title">Raid Calculator</div>
     <div class="view-sub">How much boom &amp; raw sulfur to break anything. Cheapest option highlighted.</div>
-    <div class="note"><b>Common Ground (Jul 2026):</b> by default you can only damage building blocks &amp; doors during the <b>6PM–9PM local raid window</b>. Deployables (TC, turrets, boxes) can be hit anytime.</div>
+    <div class="note"><b>Common Ground (Jul 2026):</b> on <b>Softcore</b> servers, building blocks &amp; doors are only breakable in the <b>6PM–9PM local raid window</b> (protection needs an active TC that's ≥1h old). Vanilla &amp; Hardcore raid 24/7. Deployables and fresh/unprotected TCs are always vulnerable. Raid <b>costs</b> below are unchanged by this patch.</div>
     <div class="searchwrap"><div class="search"><span>&#128269;</span><input id="rq" placeholder="Filter targets (e.g. sheet door)…" autocomplete="off"/></div></div>
     <div id="raidList"></div>
     <div class="panel">
@@ -197,7 +211,7 @@ function raidCard(t, spb, lab) {
 // ================= RECYCLE =================
 function viewRecycle() {
   const R = S.recycle;
-  if (!R) { app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading recycle data…</div>`; return setTimeout(viewRecycle, 250); }
+  if (!R) return waitFor('recycle', viewRecycle, 'recycle data');
   const col = S.recycMode;
   const rowsC = R.components.map(c => `<tr><td><b>${esc(c.name)}</b>${c.keep ? `<div style="color:var(--amber);font-size:11px">${esc(c.keep)}</div>` : ''}</td><td>${esc(c[col])}</td></tr>`).join('');
   const rowsM = R.materials.map(c => `<tr><td><b>${esc(c.name)}</b>${c.keep ? `<div style="color:var(--amber);font-size:11px">${esc(c.keep)}</div>` : ''}</td><td>${esc(c[col])}</td></tr>`).join('');
@@ -270,13 +284,15 @@ function predictGenes() {
   }
   const yCount = out.filter(o => o.g === 'Y').length;
   const clones = 3 + Math.floor(yCount / 2);
-  const isGod = out.every(o => o.good) && (out.filter(o => o.g === 'G').length >= 3);
+  // A "god seed" is all-green with NO Hardiness/Water/Empty — pure G/Y (matches GGGGYY, GGGYYY, YYYYGG).
+  const allGood = out.every(o => o.good);
+  const isGod = out.every(o => o.g === 'G' || o.g === 'Y');
   res.innerHTML = `
-    <div style="text-align:center;color:var(--txt2);font-size:12px;margin-bottom:4px">Predicted center genes (winner per slot)</div>
+    <div style="text-align:center;color:var(--txt2);font-size:12px;margin-bottom:4px">Predicted center genes (most-likely per slot)</div>
     <div class="result-genes">${out.map(o => `<div class="gslot ${o.good ? 'win' : 'lose'}${o.tie ? ' tie' : ''}">${o.g}</div>`).join('')}</div>
     <div class="note" style="text-align:center">
-      ${isGod ? '&#127942; <b>God seed!</b> This is a keeper — clone it now.' : out.every(o => o.good) ? '&#9989; All-green result — strong seed. Clone it.' : '&#9888;&#65039; Reds present — reposition plants so 2+ greens stack on each red slot.'}
-      <div style="margin-top:6px;color:var(--txt2)">Yield genes: <b>${yCount}</b> → <b>${clones} clones</b> per cloning · ties resolve randomly in-game.</div>
+      ${isGod ? '&#127942; <b>God seed!</b> Pure G/Y — clone it now.' : allGood ? '&#9989; All-green result — strong seed. Clone it.' : '&#9888;&#65039; Reds present — reposition plants so 2+ greens stack on each red slot.'}
+      <div style="margin-top:6px;color:var(--txt2)">Yield genes: <b>${yCount}</b> → <b>${clones} clones</b> per cloning (berries/hemp base 3). Each slot is a <b>weighted random</b> draw — greens just tilt the odds; grey = a coin-flip tie.</div>
     </div>`;
 }
 
