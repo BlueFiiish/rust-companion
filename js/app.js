@@ -60,6 +60,29 @@ function showLoading() { app.innerHTML = `<div class="loading"><div class="spinn
 // ---------------- router ----------------
 function bindTabs() {
   $$('.tab').forEach(t => t.addEventListener('click', () => { if (t.dataset.view === 'wiki') S.wikiPage = null; go(t.dataset.view); }));
+  const sb = $('#shareBtn'); if (sb) sb.addEventListener('click', openShare);
+}
+const APP_URL = 'https://bluefiiish.github.io/rust-companion/';
+function openShare() {
+  openSheet(`
+    <div class="grabber"></div>
+    <div class="share-sheet">
+      <h2>&#127807; Share Rust Companion</h2>
+      <p>Send this to your Rust friends — no login, no download, works on any phone. Each person gets their own saved data.</p>
+      <img class="share-qr" src="./icons/qr.png" alt="Scan to open Rust Companion" onerror="this.style.display='none'"/>
+      <div class="share-url" id="shareUrl">bluefiiish.github.io/rust-companion</div>
+      <button class="btn" id="shareCopy">Copy link</button>
+      ${navigator.share ? `<button class="btn ghost" id="shareNative">Share&hellip;</button>` : ''}
+      <div class="install-steps">
+        <h3>Install it like an app</h3>
+        <p><b>iPhone:</b> open the link in <b>Safari</b> &rarr; tap the Share icon &rarr; <b>Add to Home Screen</b>.</p>
+        <p><b>Android:</b> open in <b>Chrome</b> &rarr; menu (&#8942;) &rarr; <b>Install app</b> / Add to Home Screen.</p>
+      </div>
+    </div>`);
+  $('#shareCopy').addEventListener('click', function () {
+    navigator.clipboard?.writeText(APP_URL); this.textContent = 'Link copied!'; this.classList.add('copied');
+  });
+  const sn = $('#shareNative'); if (sn) sn.addEventListener('click', () => navigator.share({ title: 'Rust Companion', text: 'Rust item DB, raid & craft calculators, tech trees, genetics scanner — free, no login.', url: APP_URL }).catch(() => {}));
 }
 const VIEWS = ['items', 'tech', 'raid', 'recycle', 'farm', 'wiki'];
 function go(view) {

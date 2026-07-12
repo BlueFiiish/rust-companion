@@ -49,6 +49,22 @@ a { color: var(--amber); text-decoration: none; }
   background: rgba(217,134,31,.12); border: 1px solid rgba(217,134,31,.35);
   padding: 4px 9px; border-radius: 999px; white-space: nowrap;
 }
+.top-right { display: flex; align-items: center; gap: 8px; }
+.share-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; color: #fff; background: var(--rust); border: 1px solid var(--rust2); border-radius: 999px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
+.share-btn:active { background: var(--rust2); }
+.share-btn span { font-size: 12px; }
+
+/* ---- share sheet ---- */
+.share-sheet { text-align: center; padding-top: 4px; }
+.share-sheet h2 { font-size: 20px; margin-bottom: 8px; }
+.share-sheet > p { color: var(--txt2); font-size: 14px; margin-bottom: 16px; }
+.share-qr { width: 210px; height: 210px; background: #fff; border-radius: 14px; padding: 10px; margin: 0 auto 14px; display: block; }
+.share-url { font-family: ui-monospace, monospace; font-size: 14px; color: var(--amber); background: var(--bg3); border: 1px solid var(--line2); border-radius: 10px; padding: 11px; margin-bottom: 12px; word-break: break-all; }
+.share-sheet .btn { margin-bottom: 8px; }
+.share-sheet .btn.copied { background: var(--green); }
+.install-steps { text-align: left; background: var(--bg3); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 16px; }
+.install-steps h3 { font-size: 14px; margin-bottom: 8px; }
+.install-steps p { font-size: 13px; color: var(--txt2); margin: 6px 0; }
 
 /* ---- layout ---- */
 #app { padding: 14px 14px calc(var(--tabh) + var(--safe-b) + 20px); max-width: 900px; margin: 0 auto; }

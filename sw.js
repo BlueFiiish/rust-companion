@@ -1,5 +1,5 @@
 // Rust Companion service worker — offline app shell + runtime image cache.
-const VERSION = 'rc-v11';
+const VERSION = 'rc-v12';
 const SHELL = VERSION + '-shell';
 const IMGS = VERSION + '-img';
 const PRECACHE = [
@@ -18,6 +18,7 @@ const PRECACHE = [
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './icons/qr.png',
 ];
 
 self.addEventListener('install', e => {
