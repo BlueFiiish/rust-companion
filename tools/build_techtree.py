@@ -43,11 +43,12 @@ data = json.loads(raw)
 print("workbench blocks:", [b.get("itemId") for b in data])
 
 trees = []
+WANT = {"workbench1": (1, "WB1"), "workbench2": (2, "WB2"), "workbench3": (3, "WB3"), "iotable": (4, "IO")}
 for block in data:
-    wb = block.get("itemId")  # workbench1/2/3
-    if not wb or not wb.startswith("workbench"):
+    wb = block.get("itemId")
+    if wb not in WANT:
         continue
-    level = int(re.sub(r"\D", "", wb) or 0)
+    level, label = WANT[wb]
     nodes = []
     for n in block.get("nodes", []):
         link = n.get("itemLink") or {}
@@ -66,6 +67,7 @@ for block in data:
     xs = [n["x"] for n in nodes]; ys = [n["y"] for n in nodes]
     trees.append({
         "level": level,
+        "label": label,
         "name": (block.get("itemLink") or {}).get("displayName", wb),
         "minX": min(xs) if xs else 0, "maxX": max(xs) if xs else 0,
         "minY": min(ys) if ys else 0, "maxY": max(ys) if ys else 0,

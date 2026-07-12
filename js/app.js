@@ -12,6 +12,12 @@ const app = $('#app');
 const norm = s => (s || '').toLowerCase();
 const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+// ---- favorites (pinned items) ----
+function favs() { try { return JSON.parse(localStorage.getItem('rc_favs') || '[]'); } catch (e) { return []; } }
+function favSave(a) { try { localStorage.setItem('rc_favs', JSON.stringify(a)); } catch (e) {} }
+function favHas(slug) { return favs().includes(slug); }
+function favToggle(slug) { const a = favs(); const i = a.indexOf(slug); if (i >= 0) a.splice(i, 1); else a.unshift(slug); favSave(a); }
+
 // ---------------- data load ----------------
 async function loadJSON(p) { const r = await fetch(p); if (!r.ok) throw new Error(p); return r.json(); }
 
@@ -42,6 +48,7 @@ async function boot() {
     loadJSON('./data/recycle.json').then(d => S.recycle = d).catch(() => {}),
     loadJSON('./data/craft.json').then(d => S.craft = d).catch(() => {}),
     loadJSON('./data/tech.json').then(d => S.tech = d).catch(() => {}),
+    loadJSON('./data/recipes.json').then(d => S.recipes = d).catch(() => {}),
   ]);
   const start = (location.hash || '#items').slice(1);
   go(VIEWS.includes(start) ? start : 'items');
@@ -82,6 +89,7 @@ function viewItems() {
       </div>
     </div>
     <div class="chips" id="chips">${CATS.map(c => `<button class="chip ${c === S.cat ? 'on' : ''}" data-c="${c}">${c}</button>`).join('')}</div>
+    <div class="fav-strip" id="favStrip"></div>
     <div class="count" id="count"></div>
     <div class="grid" id="grid"></div>
     <div class="credit">Item data &amp; icons via <a href="https://rusthelp.com">rusthelp.com</a> · Built for BlueFiiish · Offline-ready</div>`;
@@ -94,6 +102,7 @@ function viewItems() {
     $$('.chip').forEach(c => c.classList.toggle('on', c === b));
     renderGrid();
   });
+  renderFavStrip();
   renderGrid();
 }
 
@@ -129,19 +138,57 @@ function renderGrid() {
   grid.onclick = e => { const c = e.target.closest('.icard'); if (c) openItem(c.dataset.slug); };
 }
 
+function renderFavStrip() {
+  const el = $('#favStrip'); if (!el) return;
+  const list = favs().map(s => S.items.find(i => i.slug === s)).filter(Boolean);
+  if (!list.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="fav-label">&#11088; Pinned</div><div class="fav-row">${list.map(it => `<button class="fav-card" data-slug="${esc(it.slug)}"><img loading="lazy" src="./${esc(it.image)}" alt="" onerror="this.style.visibility='hidden'"/><span>${esc(it.name)}</span></button>`).join('')}</div>`;
+  el.querySelectorAll('.fav-card').forEach(c => c.addEventListener('click', () => openItem(c.dataset.slug)));
+}
+
+// ---- craft cost ----
+function itemBySlug(slug) { if (!S._bySlug) S._bySlug = Object.fromEntries(S.items.map(i => [i.slug, i])); return S._bySlug[slug]; }
+function ingChip(slug, name, amt) {
+  const it = itemBySlug(slug);
+  const img = it ? `<img src="./${esc(it.image)}" alt="" onerror="this.style.display='none'"/>` : '';
+  return `<span class="ci"${it ? ` data-slug="${esc(slug)}"` : ''}>${img}<b>${amt.toLocaleString()}</b> ${esc(name || (it ? it.name : slug))}</span>`;
+}
+function craftRaw(slug, qty, acc, seen) {
+  const r = S.recipes && S.recipes[slug];
+  if (!r || seen.has(slug)) { acc[slug] = (acc[slug] || 0) + qty; return; }
+  const ns = new Set(seen); ns.add(slug);
+  const batch = qty / (r.makes || 1);
+  r.ings.forEach(i => craftRaw(i.slug, i.amount * batch, acc, ns));
+}
+function buildCraftHtml(slug) {
+  const r = S.recipes && S.recipes[slug]; if (!r) return '';
+  const wb = r.wb > 0 ? `Workbench ${r.wb}` : 'No workbench';
+  const direct = r.ings.map(i => ingChip(i.slug, i.name, i.amount)).join('');
+  const acc = {}; craftRaw(slug, 1, acc, new Set());
+  const rawKeys = Object.keys(acc).sort((a, b) => acc[b] - acc[a]);
+  const raw = rawKeys.map(s => { const it = itemBySlug(s); return ingChip(s, it ? it.name : s, Math.ceil(acc[s])); }).join('');
+  const same = r.ings.length === rawKeys.length && r.ings.every(i => rawKeys.includes(i.slug));
+  return `<div class="panel craft">
+    <h3>&#128296; Craft cost <span class="wb-tag">${wb}${r.makes > 1 ? ` · makes ${r.makes}` : ''}</span></h3>
+    <div class="ci-row">${direct}</div>
+    ${!same ? `<div class="craft-raw-label">Full raw materials to craft one</div><div class="ci-row">${raw}</div>` : ''}
+  </div>`;
+}
+
 const RARITY_COLOR = { None: '#7d766a', Common: '#9aa0a6', Uncommon: '#6ab04c', Rare: '#4a90c2', 'Very Rare': '#b06ac9' };
 function openItem(slug) {
   const it = S.items.find(i => i.slug === slug); if (!it) return;
   const rc = RARITY_COLOR[it.rarity] || '#7d766a';
   let techInfo = null;
-  if (S.tech) for (const t of S.tech.trees) { const n = t.nodes.find(x => x.id === it.image_id); if (n) { techInfo = { level: t.level, total: techUnlockCost(t, it.image_id), cost: n.cost }; break; } }
+  if (S.tech) for (const t of S.tech.trees) { const n = t.nodes.find(x => x.id === it.image_id); if (n) { techInfo = { level: t.level, label: t.label || ('WB' + t.level), total: techUnlockCost(t, it.image_id), cost: n.cost }; break; } }
   openSheet(`
     <div class="grabber"></div>
     <div class="detail-head">
       <img src="./${esc(it.image)}" alt="" onerror="this.style.visibility='hidden'" />
-      <div><h2>${esc(it.name)}</h2>
+      <div style="flex:1"><h2>${esc(it.name)}</h2>
         <span class="badge" style="background:${rc}22;color:${rc};border:1px solid ${rc}55">${esc(it.rarity || 'None')}</span>
       </div>
+      <button class="pin-btn ${favHas(it.slug) ? 'on' : ''}" id="pinBtn" aria-label="Pin item">${favHas(it.slug) ? '&#9733;' : '&#9734;'}</button>
     </div>
     <p class="detail-desc">${esc(it.description) || '<span style="color:var(--txt3)">No in-game description.</span>'}</p>
     <div class="kv">
@@ -150,12 +197,18 @@ function openItem(slug) {
       ${it.stackable && it.stackable > 1 ? `<span class="tag"><b>Stack:</b> ${it.stackable}</span>` : ''}
     </div>
     <div class="detail-links">
-      ${techInfo ? `<div class="dl" data-tech="${techInfo.level}" data-techname="${esc(it.name)}">In Tech Tree — <b style="color:var(--amber)">WB${techInfo.level}</b> · ${techInfo.total.toLocaleString()} scrap to unlock <span class="arw">&#127993;</span></div>` : ''}
+      ${techInfo ? `<div class="dl" data-tech="${techInfo.level}" data-techname="${esc(it.name)}">In Tech Tree — <b style="color:var(--amber)">${esc(techInfo.label)}</b> · ${techInfo.total.toLocaleString()} scrap to unlock <span class="arw">&#127993;</span></div>` : ''}
       <a class="dl" href="https://rusthelp.com/items/${esc(it.slug)}" target="_blank" rel="noopener">View full stats on RustHelp <span class="arw">&#8599;</span></a>
       ${it.category === 'Component' ? `<div class="dl" data-goto="recycle">Recycle yield <span class="arw">&#9851;</span></div>` : ''}
-    </div>`);
+    </div>
+    ${buildCraftHtml(it.slug)}`);
   $('#copySn').addEventListener('click', function () {
     navigator.clipboard?.writeText(it.shortname); this.classList.add('copied'); this.innerHTML = `<b>Copied!</b> ${esc(it.shortname)}`;
+  });
+  $('#pinBtn').addEventListener('click', function () {
+    favToggle(it.slug); const on = favHas(it.slug);
+    this.classList.toggle('on', on); this.innerHTML = on ? '&#9733;' : '&#9734;';
+    if (S.view === 'items') renderFavStrip();
   });
   const gt = $('[data-goto]'); if (gt) gt.addEventListener('click', () => { closeSheet(); go('recycle'); });
   const tt = $('[data-tech]'); if (tt) tt.addEventListener('click', () => {
@@ -163,6 +216,7 @@ function openItem(slug) {
     closeSheet(); S.techLevel = lv; go('tech');
     setTimeout(() => { const q = $('#ttq'); if (q) { q.value = nm; techSearch(nm); } }, 60);
   });
+  sheetBody.querySelectorAll('.ci[data-slug]').forEach(c => c.addEventListener('click', () => openItem(c.dataset.slug)));
 }
 
 // ================= TECH TREE =================
@@ -188,7 +242,7 @@ function viewTech() {
     <div class="view-title">Tech Tree</div>
     <div class="view-sub">The real in-game Workbench research trees. Tap a node to research it &amp; everything it needs — your progress saves for the wipe.</div>
     <div class="seg" id="wbSeg">
-      ${T.trees.map(t => `<button data-lv="${t.level}" class="${t.level === level ? 'on' : ''}">WB${t.level} <span style="opacity:.6">(${t.count})</span></button>`).join('')}
+      ${T.trees.map(t => `<button data-lv="${t.level}" class="${t.level === level ? 'on' : ''}">${esc(t.label || ('WB' + t.level))} <span style="opacity:.6">(${t.count})</span></button>`).join('')}
     </div>
     <div class="tt-bar">
       <div class="tt-stat" id="ttStat"></div>
@@ -210,7 +264,7 @@ function viewTech() {
   $('#wbSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.techLevel = +b.dataset.lv; viewTech(); } });
   $$('.tt-mode[data-mode]').forEach(b => b.addEventListener('click', () => { S.techMode = b.dataset.mode; $$('.tt-mode[data-mode]').forEach(x => x.classList.toggle('on', x === b)); }));
   $('#ttReset').addEventListener('click', () => {
-    if (confirm(`Reset all WB${level} research progress?`)) { techSave(level, new Set()); renderTree(tree, level); }
+    if (confirm(`Reset all ${tree.label || ('WB' + level)} research progress?`)) { techSave(level, new Set()); renderTree(tree, level); }
   });
   const q = $('#ttq');
   q.addEventListener('input', () => techSearch(q.value));
@@ -308,6 +362,7 @@ function viewRaid() {
     <div class="view-title">Raid Calculator</div>
     <div class="view-sub">How much boom &amp; raw sulfur to break anything. Cheapest option highlighted.</div>
     <div class="note"><b>Common Ground (Jul 2026):</b> on <b>Softcore</b> servers, building blocks &amp; doors are only breakable in the <b>6PM–9PM local raid window</b> (protection needs an active TC that's ≥1h old). Vanilla &amp; Hardcore raid 24/7. Deployables and fresh/unprotected TCs are always vulnerable. Raid <b>costs</b> below are unchanged by this patch.</div>
+    <div id="raidPlan"></div>
     <div class="searchwrap"><div class="search"><span>&#128269;</span><input id="rq" placeholder="Filter targets (e.g. sheet door)…" autocomplete="off"/></div></div>
     <div id="raidList"></div>
     <div class="panel">
@@ -333,6 +388,12 @@ function viewRaid() {
   };
   $('#rq').addEventListener('input', e => render(e.target.value));
   render();
+  renderRaidPlan();
+  $('#raidList').addEventListener('click', e => {
+    const b = e.target.closest('.rt-add'); if (!b) return;
+    raidCartAdd(b.dataset.add); renderRaidPlan();
+    const p = $('#raidPlan'); if (p) p.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
 }
 function raidCard(t, spb, lab) {
   const methods = Object.keys(t.costs).map(k => ({ k, n: t.costs[k], sulf: t.costs[k] * (spb[k] || 0) }))
@@ -344,10 +405,51 @@ function raidCard(t, spb, lab) {
     return `<span class="rt-m ${best ? 'best' : ''}"><b>${n}× ${lab[k]}</b>${sulf ? ` <span class="s">${sulf.toLocaleString()} sulf</span>` : ''}</span>`;
   }).join('');
   return `<div class="rt-card">
-    <div class="rt-head"><span class="nm">${esc(t.name)}</span><span class="hp">${t.hp} HP</span></div>
+    <div class="rt-head"><span class="nm">${esc(t.name)}</span><span class="rt-right"><span class="hp">${t.hp} HP</span><button class="rt-add" data-add="${esc(t.name)}" aria-label="Add to raid plan">+ Plan</button></span></div>
     <div class="rt-methods">${chips}</div>
     <div class="rt-note">${esc(t.note || '')}</div>
   </div>`;
+}
+
+// ---- raid multi-target planner ----
+function raidCart() { try { return JSON.parse(localStorage.getItem('rc_raidcart') || '{}'); } catch (e) { return {}; } }
+function raidCartSave(c) { try { localStorage.setItem('rc_raidcart', JSON.stringify(c)); } catch (e) {} }
+function raidCartAdd(name, d = 1) { const c = raidCart(); c[name] = Math.max(0, (c[name] || 0) + d); if (!c[name]) delete c[name]; raidCartSave(c); }
+function raidCheapest(t, spb) {
+  let best = null;
+  for (const k in t.costs) { const s = t.costs[k] * (spb[k] || 0); if (s > 0 && (!best || s < best.sulfur)) best = { key: k, count: t.costs[k], sulfur: s }; }
+  return best;
+}
+function renderRaidPlan() {
+  const R = S.raid, el = $('#raidPlan'); if (!el || !R) return;
+  const cart = raidCart(), names = Object.keys(cart);
+  if (!names.length) { el.innerHTML = `<div class="plan-empty">&#128203; Tap <b>+ Plan</b> on any target below to build a raid list — get the total boom &amp; sulfur to farm.</div>`; return; }
+  const spb = R.sulfurPerBoom, lab = R.labels;
+  let totSulfur = 0; const expl = {}; const rows = [];
+  names.forEach(nm => {
+    const t = R.targets.find(x => x.name === nm); if (!t) return;
+    const q = cart[nm], c = raidCheapest(t, spb); if (!c) return;
+    totSulfur += c.sulfur * q; expl[c.key] = (expl[c.key] || 0) + c.count * q;
+    rows.push({ nm, q, c });
+  });
+  const shop = Object.keys(expl).sort((a, b) => expl[b] * spb[b] - expl[a] * spb[a]).map(k => `<span class="rt-m best"><b>${expl[k]}× ${lab[k]}</b></span>`).join(' ');
+  const charcoal = Math.round(totSulfur * 1.5);
+  el.innerHTML = `<div class="panel plan">
+    <h3>&#128736;&#65039; Raid Plan <button class="plan-clear" id="planClear">clear</button></h3>
+    ${rows.map(r => `<div class="plan-row">
+      <span class="pn">${esc(r.nm)}</span>
+      <span class="pq"><button data-dec="${esc(r.nm)}">&minus;</button><b>${r.q}</b><button data-inc="${esc(r.nm)}">+</button></span>
+      <span class="ps">${(r.c.sulfur * r.q).toLocaleString()} <span style="color:var(--txt3)">sulf</span><br><span style="color:var(--txt3);font-size:11px">${r.q * r.c.count}× ${lab[r.c.key]}</span></span>
+    </div>`).join('')}
+    <div class="plan-tot">
+      <div class="ptl">Total boom</div><div class="ptr">${shop}</div>
+      <div class="ptl">Raw sulfur to farm</div><div class="ptr"><b class="scrap" style="font-size:16px">${totSulfur.toLocaleString()}</b></div>
+      <div class="ptl">Charcoal (approx)</div><div class="ptr">~${charcoal.toLocaleString()}</div>
+    </div>
+  </div>`;
+  el.querySelector('#planClear').addEventListener('click', () => { raidCartSave({}); renderRaidPlan(); });
+  el.querySelectorAll('[data-inc]').forEach(b => b.addEventListener('click', () => { raidCartAdd(b.dataset.inc, 1); renderRaidPlan(); }));
+  el.querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', () => { raidCartAdd(b.dataset.dec, -1); renderRaidPlan(); }));
 }
 
 // ================= RECYCLE =================
