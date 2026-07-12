@@ -65,6 +65,7 @@ const VIEWS = ['items', 'tech', 'raid', 'recycle', 'farm', 'wiki'];
 function go(view) {
   if (!VIEWS.includes(view)) view = 'items';
   closeSheet();
+  if (typeof scanStop === 'function') scanStop();
   S.view = view;
   if (location.hash.slice(1) !== view) location.hash = view;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.view === view));
@@ -481,7 +482,20 @@ function viewRecycle() {
 function viewFarm() {
   app.innerHTML = `
     <div class="view-title">&#127793; Plant Genetics — God Clone Helper</div>
-    <div class="view-sub">Type your candidate plants' genes, predict the crossbreed result, and lock in a god seed.</div>
+    <div class="view-sub">Scan your seeds from the game, or type them, then predict the crossbreed and lock in a god seed.</div>
+
+    <div class="panel scan-panel">
+      <h3>&#128248; Scan genes from the game <span class="scan-pc">PC browser</span></h3>
+      <p id="scanIntro">Click <b>Start scan</b>, share your <b>Rust window</b>, then hover each seed/plant in-game so its genes show on screen — they get read automatically. (Best at 1920&times;1080, UI scale 1.)</p>
+      <div id="scanUnsupported" hidden><div class="note">Screen-scan needs a <b>desktop browser</b> with the Rust window visible. On your phone, type genes below instead.</div></div>
+      <div class="scan-controls">
+        <button class="btn" id="scanStart">Start scan</button>
+        <button class="btn ghost" id="scanStop" hidden>Stop scan</button>
+      </div>
+      <div id="scanStatus" class="scan-status"></div>
+      <video id="scanVid" playsinline muted hidden></video>
+      <div id="genePool"></div>
+    </div>
 
     <div class="panel">
       <h3>The 6 gene types</h3>
@@ -516,6 +530,99 @@ function viewFarm() {
   $$('#geneGrid input').forEach(inp => inp.addEventListener('input', () => {
     inp.value = inp.value.toUpperCase().replace(/[^GYHWX]/g, '');
   }));
+  // scanner
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) {
+    $('#scanUnsupported').hidden = false; $('#scanStart').disabled = true; $('#scanIntro').hidden = true;
+  }
+  $('#scanStart').addEventListener('click', scanStart);
+  $('#scanStop').addEventListener('click', scanStop);
+  renderGenePool();
+}
+
+// ---- genetics screen-scan (Screen Capture API + Tesseract.js OCR) ----
+const GENE = { stream: null, worker: null, timer: null, busy: false };
+S.genePool = S.genePool || [];
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = res; s.onerror = () => rej(new Error('Could not load the OCR engine (needs internet the first time).'));
+    document.head.appendChild(s);
+  });
+}
+async function scanStart() {
+  const status = $('#scanStatus');
+  try {
+    status.textContent = 'Loading OCR engine…';
+    await loadTesseract();
+    status.textContent = 'Select your Rust window to share…';
+    GENE.stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 4 }, audio: false });
+    GENE.stream.getVideoTracks()[0].addEventListener('ended', scanStop);
+    const vid = $('#scanVid'); vid.srcObject = GENE.stream; await vid.play();
+    if (!GENE.worker) { GENE.worker = await Tesseract.createWorker('eng'); }
+    $('#scanStart').hidden = true; $('#scanStop').hidden = false;
+    status.innerHTML = '<b style="color:var(--green)">Scanning…</b> hover your seeds in-game. Detected genes appear below.';
+    GENE.timer = setInterval(scanTick, 1400);
+  } catch (e) {
+    status.innerHTML = `<span style="color:var(--red)">${esc(e.message || 'Scan cancelled.')}</span>`;
+    scanStop();
+  }
+}
+function scanStop() {
+  if (GENE.timer) { clearInterval(GENE.timer); GENE.timer = null; }
+  if (GENE.stream) { GENE.stream.getTracks().forEach(t => t.stop()); GENE.stream = null; }
+  const st = $('#scanStart'), sp = $('#scanStop'); if (st) st.hidden = false; if (sp) sp.hidden = true;
+}
+async function scanTick() {
+  if (GENE.busy || !GENE.stream) return; GENE.busy = true;
+  try {
+    const vid = $('#scanVid'); if (!vid || !vid.videoWidth) { GENE.busy = false; return; }
+    const cv = document.createElement('canvas'); cv.width = vid.videoWidth; cv.height = vid.videoHeight;
+    const cx = cv.getContext('2d'); cx.drawImage(vid, 0, 0);
+    // grayscale + threshold to help OCR on the gene text
+    const img = cx.getImageData(0, 0, cv.width, cv.height), d = img.data;
+    for (let i = 0; i < d.length; i += 4) { const v = (d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11) > 140 ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = v; }
+    cx.putImageData(img, 0, 0);
+    const { data: { text } } = await GENE.worker.recognize(cv);
+    // gene tokens = 6 letters from GYHWX, standalone (word-boundary) so real words aren't matched
+    const found = (text.toUpperCase().match(/\b[GYHWX]{6}\b/g) || []);
+    let added = 0;
+    found.forEach(g => { if (!S.genePool.includes(g)) { S.genePool.push(g); added++; } });
+    if (added) renderGenePool();
+  } catch (e) { /* keep scanning */ }
+  GENE.busy = false;
+}
+function geneQuality(g) { return [...g].filter(c => 'GYH'.includes(c)).length; }
+function renderGenePool() {
+  const el = $('#genePool'); if (!el) return;
+  const pool = S.genePool;
+  if (!pool.length) { el.innerHTML = ''; return; }
+  const sorted = [...pool].sort((a, b) => geneQuality(b) - geneQuality(a));
+  el.innerHTML = `
+    <div class="pool-head"><b>${pool.length}</b> plant${pool.length > 1 ? 's' : ''} scanned <button class="pool-clear" id="poolClear">clear</button></div>
+    <div class="pool-chips">${sorted.map(g => `<span class="pool-chip q${Math.min(geneQuality(g), 6)}">${[...g].map(c => `<i class="${'GYH'.includes(c) ? 'gg' : 'gb'}">${c}</i>`).join('')}<button data-del="${g}">&times;</button></span>`).join('')}</div>
+    <button class="btn" id="poolUse">Load best into the predictor &amp; analyze</button>
+    <div id="geneReco"></div>`;
+  el.querySelector('#poolClear').addEventListener('click', () => { S.genePool = []; renderGenePool(); });
+  el.querySelector('#poolUse').addEventListener('click', usePoolInPredictor);
+  el.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { S.genePool = S.genePool.filter(x => x !== b.dataset.del); renderGenePool(); }));
+}
+function usePoolInPredictor() {
+  const sorted = [...S.genePool].sort((a, b) => geneQuality(b) - geneQuality(a)).slice(0, 9);
+  const inputs = $$('#geneGrid input');
+  inputs.forEach((inp, i) => inp.value = sorted[i] || '');
+  predictGenes();
+  // recommendation
+  const reco = $('#geneReco'); const best = sorted[0] || '';
+  const pooledSlots = [];
+  for (let s = 0; s < 6; s++) pooledSlots.push(new Set(S.genePool.map(g => g[s]).filter(c => 'GY'.includes(c))));
+  const godReachable = pooledSlots.every(set => set.size > 0);
+  reco.innerHTML = `<div class="note" style="margin-top:12px">
+    Best scanned plant: <b>${best ? [...best].map(c => `<span class="${'GYH'.includes(c) ? 'gtxt' : 'btxt'}">${c}</span>`).join('') : '—'}</b> (${best ? geneQuality(best) : 0}/6 green).
+    ${godReachable ? '&#9989; A <b>pure-G/Y god seed is reachable</b> from this pool — every slot has a green option across your plants. Grid loaded above; keep crossbreeding toward it.' : '&#9888;&#65039; Not yet a full god seed — some slots have <b>no G/Y</b> in any scanned plant. Scan more seeds (aim for 5/6-green keepers) to fill the gaps.'}
+  </div>`;
+  $('#geneReco').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 function predictGenes() {
   const plants = $$('#geneGrid input').map(i => i.value.trim().toUpperCase()).filter(v => v.length === 6);
