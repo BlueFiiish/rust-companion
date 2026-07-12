@@ -134,7 +134,7 @@ function openItem(slug) {
   const it = S.items.find(i => i.slug === slug); if (!it) return;
   const rc = RARITY_COLOR[it.rarity] || '#7d766a';
   let techInfo = null;
-  if (S.tech) for (const t of S.tech.trees) { const n = t.nodes.find(x => x.id === it.image_id); if (n) { techInfo = { level: t.level, total: n.total, cost: n.cost }; break; } }
+  if (S.tech) for (const t of S.tech.trees) { const n = t.nodes.find(x => x.id === it.image_id); if (n) { techInfo = { level: t.level, total: techUnlockCost(t, it.image_id), cost: n.cost }; break; } }
   openSheet(`
     <div class="grabber"></div>
     <div class="detail-head">
@@ -168,6 +168,13 @@ function openItem(slug) {
 // ================= TECH TREE =================
 const TT = { F: 0.45, TILE: 46, PAD: 30 }; // scale of real in-game coords, node size, padding
 function techKey(level) { return 'rc_tech_wb' + level; }
+// Total scrap to research an item AND every prerequisite it needs (inclusive) — matches the research counter.
+function techUnlockCost(tree, id) {
+  const byId = tree._byId || (tree._byId = Object.fromEntries(tree.nodes.map(n => [n.id, n])));
+  const seen = new Set(); let s = 0; const st = [id];
+  while (st.length) { const x = st.pop(); if (seen.has(x)) continue; seen.add(x); const n = byId[x]; if (!n) continue; s += n.cost; (n.inputs || []).forEach(p => st.push(p)); }
+  return s;
+}
 function techSet(level) { try { return new Set(JSON.parse(localStorage.getItem(techKey(level)) || '[]')); } catch (e) { return new Set(); } }
 function techSave(level, set) { try { localStorage.setItem(techKey(level), JSON.stringify([...set])); } catch (e) {} }
 
