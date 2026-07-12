@@ -1,0 +1,330 @@
+'use strict';
+
+// ---------------- state ----------------
+const S = {
+  items: [], raid: null, recycle: null, craft: null,
+  view: 'items', q: '', cat: 'All',
+  recycMode: 'monument',
+};
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const app = $('#app');
+const norm = s => (s || '').toLowerCase();
+const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---------------- data load ----------------
+async function loadJSON(p) { const r = await fetch(p); if (!r.ok) throw new Error(p); return r.json(); }
+
+async function boot() {
+  bindTabs();
+  showLoading();
+  try {
+    S.items = await loadJSON('./data/items.json');
+  } catch (e) { app.innerHTML = `<div class="empty">Couldn't load item data.<br>${esc(e.message)}</div>`; return; }
+  // lazy-load the tool datasets in the background
+  Promise.all([
+    loadJSON('./data/raid.json').then(d => S.raid = d).catch(() => {}),
+    loadJSON('./data/recycle.json').then(d => S.recycle = d).catch(() => {}),
+    loadJSON('./data/craft.json').then(d => S.craft = d).catch(() => {}),
+  ]);
+  const start = (location.hash || '#items').slice(1);
+  go(['items', 'raid', 'recycle', 'farm', 'guides'].includes(start) ? start : 'items');
+}
+
+function showLoading() { app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading Rust data…</div>`; }
+
+// ---------------- router ----------------
+function bindTabs() {
+  $$('.tab').forEach(t => t.addEventListener('click', () => go(t.dataset.view)));
+}
+const VIEWS = ['items', 'raid', 'recycle', 'farm', 'guides'];
+function go(view) {
+  if (!VIEWS.includes(view)) view = 'items';
+  closeSheet();
+  S.view = view;
+  if (location.hash.slice(1) !== view) location.hash = view;
+  $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.view === view));
+  window.scrollTo(0, 0);
+  ({ items: viewItems, raid: viewRaid, recycle: viewRecycle, farm: viewFarm, guides: viewGuides }[view] || viewItems)();
+}
+window.addEventListener('hashchange', () => {
+  const v = location.hash.slice(1);
+  if (VIEWS.includes(v) && v !== S.view) go(v);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+// ================= ITEMS =================
+const CATS = ['All', 'Weapon', 'Ammunition', 'Tool', 'Construction', 'Component', 'Electrical', 'Resources', 'Attire', 'Medical', 'Food', 'Traps', 'Items', 'Fun', 'Misc'];
+
+function viewItems() {
+  app.innerHTML = `
+    <div class="searchwrap">
+      <div class="search">
+        <span>&#128269;</span>
+        <input id="q" type="search" inputmode="search" placeholder="Search 1,000+ items…" autocomplete="off" value="${esc(S.q)}" />
+        <span class="clr" id="clr" ${S.q ? '' : 'hidden'}>&times;</span>
+      </div>
+    </div>
+    <div class="chips" id="chips">${CATS.map(c => `<button class="chip ${c === S.cat ? 'on' : ''}" data-c="${c}">${c}</button>`).join('')}</div>
+    <div class="count" id="count"></div>
+    <div class="grid" id="grid"></div>
+    <div class="credit">Item data &amp; icons via <a href="https://rusthelp.com">rusthelp.com</a> · Built for BlueFiiish · Offline-ready</div>`;
+  const qi = $('#q');
+  qi.addEventListener('input', () => { S.q = qi.value; $('#clr').hidden = !S.q; renderGrid(); });
+  $('#clr').addEventListener('click', () => { S.q = ''; qi.value = ''; $('#clr').hidden = true; qi.focus(); renderGrid(); });
+  $('#chips').addEventListener('click', e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    S.cat = b.dataset.c;
+    $$('.chip').forEach(c => c.classList.toggle('on', c === b));
+    renderGrid();
+  });
+  renderGrid();
+}
+
+function scoreItem(it, q) {
+  const n = norm(it.name), sn = norm(it.shortname);
+  if (n === q) return 0;
+  if (n.startsWith(q)) return 1;
+  if (sn.startsWith(q)) return 2;
+  if (n.includes(q)) return 3;
+  if (sn.includes(q)) return 4;
+  if (norm(it.description).includes(q)) return 5;
+  return 99;
+}
+function filtered() {
+  const q = norm(S.q).trim();
+  let list = S.items;
+  if (S.cat !== 'All') list = list.filter(i => i.category === S.cat);
+  if (!q) return list.slice().sort((a, b) => a.name.localeCompare(b.name));
+  return list.map(i => [scoreItem(i, q), i]).filter(x => x[0] < 99)
+    .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(x => x[1]);
+}
+function renderGrid() {
+  const list = filtered();
+  $('#count').textContent = `${list.length} item${list.length === 1 ? '' : 's'}`;
+  const grid = $('#grid');
+  if (!list.length) { grid.innerHTML = `<div class="empty" style="grid-column:1/-1">No items match “${esc(S.q)}”.</div>`; return; }
+  grid.innerHTML = list.slice(0, 400).map((it, i) => `
+    <div class="icard" data-slug="${esc(it.slug)}">
+      <img loading="lazy" src="./${esc(it.image)}" alt="" onerror="this.style.visibility='hidden'" />
+      <div class="nm">${esc(it.name)}</div>
+      <div class="cat">${esc(it.category)}</div>
+    </div>`).join('') + (list.length > 400 ? `<div class="count" style="grid-column:1/-1">Showing first 400 — keep typing to narrow.</div>` : '');
+  grid.onclick = e => { const c = e.target.closest('.icard'); if (c) openItem(c.dataset.slug); };
+}
+
+const RARITY_COLOR = { None: '#7d766a', Common: '#9aa0a6', Uncommon: '#6ab04c', Rare: '#4a90c2', 'Very Rare': '#b06ac9' };
+function openItem(slug) {
+  const it = S.items.find(i => i.slug === slug); if (!it) return;
+  const rc = RARITY_COLOR[it.rarity] || '#7d766a';
+  const relatedRaid = S.raid && S.raid.targets.find(t => norm(t.name).includes(norm(it.name)) || norm(it.name).includes(norm(t.name.split(' ')[0])));
+  openSheet(`
+    <div class="grabber"></div>
+    <div class="detail-head">
+      <img src="./${esc(it.image)}" alt="" onerror="this.style.visibility='hidden'" />
+      <div><h2>${esc(it.name)}</h2>
+        <span class="badge" style="background:${rc}22;color:${rc};border:1px solid ${rc}55">${esc(it.rarity || 'None')}</span>
+      </div>
+    </div>
+    <p class="detail-desc">${esc(it.description) || '<span style="color:var(--txt3)">No in-game description.</span>'}</p>
+    <div class="kv">
+      <span class="tag"><b>Category:</b> ${esc(it.category)}</span>
+      <span class="tag copybtn" id="copySn"><b>Shortname:</b> ${esc(it.shortname)} &#128203;</span>
+      ${it.stackable && it.stackable > 1 ? `<span class="tag"><b>Stack:</b> ${it.stackable}</span>` : ''}
+    </div>
+    <div class="detail-links">
+      <a class="dl" href="https://rusthelp.com/items/${esc(it.slug)}" target="_blank" rel="noopener">View full stats on RustHelp <span class="arw">&#8599;</span></a>
+      ${it.category === 'Component' ? `<div class="dl" data-goto="recycle">Recycle yield <span class="arw">&#9851;</span></div>` : ''}
+    </div>`);
+  $('#copySn').addEventListener('click', function () {
+    navigator.clipboard?.writeText(it.shortname); this.classList.add('copied'); this.innerHTML = `<b>Copied!</b> ${esc(it.shortname)}`;
+  });
+  const gt = $('[data-goto]'); if (gt) gt.addEventListener('click', () => { closeSheet(); go('recycle'); });
+}
+
+// ================= RAID =================
+function viewRaid() {
+  const R = S.raid;
+  if (!R) { app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading raid data…</div>`; return setTimeout(viewRaid, 250); }
+  const spb = R.sulfurPerBoom, lab = R.labels;
+  const groups = [...new Set(R.targets.map(t => t.group))];
+  app.innerHTML = `
+    <div class="view-title">Raid Calculator</div>
+    <div class="view-sub">How much boom &amp; raw sulfur to break anything. Cheapest option highlighted.</div>
+    <div class="note"><b>Common Ground (Jul 2026):</b> by default you can only damage building blocks &amp; doors during the <b>6PM–9PM local raid window</b>. Deployables (TC, turrets, boxes) can be hit anytime.</div>
+    <div class="searchwrap"><div class="search"><span>&#128269;</span><input id="rq" placeholder="Filter targets (e.g. sheet door)…" autocomplete="off"/></div></div>
+    <div id="raidList"></div>
+    <div class="panel">
+      <h3>&#128665; Bradley APC</h3>
+      <p>${esc(R.bradley.note)} — <b>${R.bradley.hp} HP</b></p>
+      <div class="scrollx"><table class="t"><thead><tr><th>Method</th><th>Count</th><th>Why</th></tr></thead><tbody>
+      ${R.bradley.methods.map(m => `<tr><td><b>${esc(m.method)}</b></td><td>${esc(m.count)}</td><td style="color:var(--txt2)">${esc(m.why)}</td></tr>`).join('')}
+      </tbody></table></div>
+    </div>
+    <div class="panel">
+      <h3>&#129513; Sulfur per explosive</h3>
+      <div class="rt-methods">${Object.keys(spb).map(k => `<span class="rt-m"><b>${lab[k]}</b> <span class="s">${spb[k].toLocaleString()} sulf</span></span>`).join('')}</div>
+    </div>
+    <div class="credit">Raid numbers from the Fiiiish Island vault, cross-checked vs rusthelp.</div>`;
+  const render = (q = '') => {
+    q = norm(q).trim();
+    const list = R.targets.filter(t => !q || norm(t.name).includes(q) || norm(t.group).includes(q));
+    $('#raidList').innerHTML = groups.map(g => {
+      const ts = list.filter(t => t.group === g); if (!ts.length) return '';
+      return `<h3 style="margin:14px 2px 8px;color:var(--txt2);font-size:13px;text-transform:uppercase;letter-spacing:.5px">${esc(g)}</h3>` +
+        ts.map(t => raidCard(t, spb, lab)).join('');
+    }).join('') || `<div class="empty">No targets match.</div>`;
+  };
+  $('#rq').addEventListener('input', e => render(e.target.value));
+  render();
+}
+function raidCard(t, spb, lab) {
+  const methods = Object.keys(t.costs).map(k => ({ k, n: t.costs[k], sulf: t.costs[k] * (spb[k] || 0) }))
+    .filter(m => m.sulf > 0);
+  const min = methods.length ? Math.min(...methods.map(m => m.sulf)) : 0;
+  const chips = Object.keys(t.costs).map(k => {
+    const n = t.costs[k], sulf = n * (spb[k] || 0);
+    const best = sulf === min && sulf > 0;
+    return `<span class="rt-m ${best ? 'best' : ''}"><b>${n}× ${lab[k]}</b>${sulf ? ` <span class="s">${sulf.toLocaleString()} sulf</span>` : ''}</span>`;
+  }).join('');
+  return `<div class="rt-card">
+    <div class="rt-head"><span class="nm">${esc(t.name)}</span><span class="hp">${t.hp} HP</span></div>
+    <div class="rt-methods">${chips}</div>
+    <div class="rt-note">${esc(t.note || '')}</div>
+  </div>`;
+}
+
+// ================= RECYCLE =================
+function viewRecycle() {
+  const R = S.recycle;
+  if (!R) { app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading recycle data…</div>`; return setTimeout(viewRecycle, 250); }
+  const col = S.recycMode;
+  const rowsC = R.components.map(c => `<tr><td><b>${esc(c.name)}</b>${c.keep ? `<div style="color:var(--amber);font-size:11px">${esc(c.keep)}</div>` : ''}</td><td>${esc(c[col])}</td></tr>`).join('');
+  const rowsM = R.materials.map(c => `<tr><td><b>${esc(c.name)}</b>${c.keep ? `<div style="color:var(--amber);font-size:11px">${esc(c.keep)}</div>` : ''}</td><td>${esc(c[col])}</td></tr>`).join('');
+  app.innerHTML = `
+    <div class="view-title">Recycle Yields</div>
+    <div class="view-sub">What every component breaks down into.</div>
+    <div class="seg">
+      <button data-m="monument" class="${col === 'monument' ? 'on' : ''}">Monument (+20%)</button>
+      <button data-m="safezone" class="${col === 'safezone' ? 'on' : ''}">Safe-zone (−20%)</button>
+    </div>
+    <div class="note">${esc(R.note)}</div>
+    <div class="panel"><h3>&#9881; Components</h3><div class="scrollx"><table class="t"><thead><tr><th>Component</th><th>Yields</th></tr></thead><tbody>${rowsC}</tbody></table></div></div>
+    <div class="panel"><h3>&#129522; Materials &amp; junk</h3><div class="scrollx"><table class="t"><thead><tr><th>Item</th><th>Yields</th></tr></thead><tbody>${rowsM}</tbody></table></div></div>
+    <div class="credit">Yields from the Fiiiish Island vault (pinned vs rusthelp, 2026).</div>`;
+  $$('.seg button').forEach(b => b.addEventListener('click', () => { S.recycMode = b.dataset.m; viewRecycle(); }));
+}
+
+// ================= FARM (genetics god-clone helper) =================
+function viewFarm() {
+  app.innerHTML = `
+    <div class="view-title">&#127793; Plant Genetics — God Clone Helper</div>
+    <div class="view-sub">Type your candidate plants' genes, predict the crossbreed result, and lock in a god seed.</div>
+
+    <div class="panel">
+      <h3>The 6 gene types</h3>
+      <div class="gene-legend">
+        <span class="gpill g-good">G · Growth (faster)</span>
+        <span class="gpill g-good">Y · Yield (more crop / +clones)</span>
+        <span class="gpill g-good">H · Hardiness</span>
+        <span class="gpill g-bad">W · Water (bad — drains tank)</span>
+        <span class="gpill g-bad">X · Empty (bad — wasted slot)</span>
+      </div>
+      <p>Every plant has <b>6 gene slots</b>. Target a <b>god seed</b> like <b>GGGGYY</b>, <b>GGGYYY</b> or <b>YYYYGG</b>. Green genes vote with weight <b>0.6</b>; red (W/X) dominate at <b>1.0</b> — so you need <b>2+ greens stacked</b> on a slot to overpower one red.</p>
+    </div>
+
+    <div class="panel">
+      <h3>Crossbreed predictor</h3>
+      <p>Enter the genes of the plants you'll place in a <b>Large Planter (3×3)</b>. Each box = 6 letters (G/Y/H/W/X). Leave cells blank to ignore. The center is what you're breeding <b>into</b>.</p>
+      <div class="gene-grid" id="geneGrid">
+        ${Array.from({ length: 9 }, (_, i) => `<div class="gene-cell ${i === 4 ? 'center' : ''}"><input maxlength="6" placeholder="${i === 4 ? 'CENTER' : '——————'}" data-i="${i}" /></div>`).join('')}
+      </div>
+      <button class="btn" id="calcGene">Predict crossbreed result</button>
+      <div id="geneResult" style="margin-top:14px"></div>
+    </div>
+
+    <div class="panel">
+      <h3>&#129516; Cloning &amp; the loop</h3>
+      <p>Clones taken at the <b>Sapling stage</b> are genetically identical to the parent — that's how you mass-produce a god seed. Every <b>2 Y genes = +1 extra clone</b>. Berries/hemp give 3 base clones, food crops 2.</p>
+      <p><b>The loop:</b> plant ~20 random seeds → keep any 5/6-green → use the predictor to place them → clone the winner → never touch random seeds again.</p>
+    </div>
+    <div class="credit">Genetics model from the Fiiiish Island vault (plant-genetics.md).</div>`;
+
+  $('#calcGene').addEventListener('click', predictGenes);
+  $$('#geneGrid input').forEach(inp => inp.addEventListener('input', () => {
+    inp.value = inp.value.toUpperCase().replace(/[^GYHWX]/g, '');
+  }));
+}
+function predictGenes() {
+  const plants = $$('#geneGrid input').map(i => i.value.trim().toUpperCase()).filter(v => v.length === 6);
+  const res = $('#geneResult');
+  if (plants.length < 2) { res.innerHTML = `<div class="note">Enter at least 2 full 6-letter plants to predict a result.</div>`; return; }
+  const W = { G: 0.6, Y: 0.6, H: 0.6, W: 1.0, X: 1.0 };
+  const out = [];
+  for (let slot = 0; slot < 6; slot++) {
+    const votes = {};
+    plants.forEach(p => { const g = p[slot]; votes[g] = (votes[g] || 0) + W[g]; });
+    let win = null, best = -1, tie = false;
+    for (const g in votes) { if (votes[g] > best) { best = votes[g]; win = g; tie = false; } else if (votes[g] === best) tie = true; }
+    out.push({ g: win, tie, good: 'GYH'.includes(win) });
+  }
+  const yCount = out.filter(o => o.g === 'Y').length;
+  const clones = 3 + Math.floor(yCount / 2);
+  const isGod = out.every(o => o.good) && (out.filter(o => o.g === 'G').length >= 3);
+  res.innerHTML = `
+    <div style="text-align:center;color:var(--txt2);font-size:12px;margin-bottom:4px">Predicted center genes (winner per slot)</div>
+    <div class="result-genes">${out.map(o => `<div class="gslot ${o.good ? 'win' : 'lose'}${o.tie ? ' tie' : ''}">${o.g}</div>`).join('')}</div>
+    <div class="note" style="text-align:center">
+      ${isGod ? '&#127942; <b>God seed!</b> This is a keeper — clone it now.' : out.every(o => o.good) ? '&#9989; All-green result — strong seed. Clone it.' : '&#9888;&#65039; Reds present — reposition plants so 2+ greens stack on each red slot.'}
+      <div style="margin-top:6px;color:var(--txt2)">Yield genes: <b>${yCount}</b> → <b>${clones} clones</b> per cloning · ties resolve randomly in-game.</div>
+    </div>`;
+}
+
+// ================= GUIDES =================
+function viewGuides() {
+  const C = S.craft;
+  if (!C) { loadJSON('./data/craft.json').then(d => { S.craft = d; if (S.view === 'guides') viewGuides(); }).catch(() => {}); }
+  const craftRows = C ? C.chain.map(c => `<tr><td><b>${esc(c.item)}</b><div style="color:var(--txt3);font-size:11px">${esc(c.tier)}</div></td><td>${esc(c.recipe)}</td><td style="color:var(--txt2)">${esc(c.note)}</td></tr>`).join('') : '';
+  app.innerHTML = `
+    <div class="view-title">Guides</div>
+    <div class="view-sub">The evergreen stuff — craft chains, fishing, electricity.</div>
+
+    <div class="panel">
+      <h3>&#128163; Explosives craft chains</h3>
+      <div class="note"><b>Explosive protection is capped at 75%</b> (since May 2025) — no base fully stops boom.</div>
+      <div class="scrollx"><table class="t"><thead><tr><th>Item</th><th>Recipe</th><th>Notes</th></tr></thead><tbody>${craftRows || '<tr><td>Loading…</td></tr>'}</tbody></table></div>
+    </div>
+
+    <div class="panel">
+      <h3>&#127907; Fishing</h3>
+      <p>Cast a <b>Handmade Rod</b> (80 scrap at a Fishing Village, or 200 wood + 2 rope) with bait, play the reel mini-game. Fish → raw meat, <b>animal fat → low-grade fuel</b> (the real reason to fish), bone, sometimes scrap.</p>
+      <p><b>Bait ladder:</b> berries/corn (rating 1) → worms/grubs (3–4) → raw meat/small fish (5) → catfish/salmon/roughy/small shark (10). Bootstrap up: catch small fish on worms, use them as bait for the big sellers. <b>Small Shark</b> = most valuable.</p>
+      <p><b>Fish Traps</b> catch passively (~50% per tick). Since Apr 2026, <b>overfishing depletes a spot</b> — rotate piers. Fish Pie gives +50% fishing strength.</p>
+    </div>
+
+    <div class="panel">
+      <h3>&#9889; Electricity basics</h3>
+      <p>Power flows <b>root-combiner style</b> from a source (Small Battery / Solar Panel / Wind Turbine / Test Generator) through wires. Every component has an <b>input</b> and <b>output</b>; watch the <b>power draw</b> — a Solar Panel makes ~7 power in full sun, an Auto Turret draws <b>10</b>.</p>
+      <p><b>Batteries buffer:</b> Small (rusty) stores little; Medium/Large smooth out solar/wind dips. Charge them off solar by day so turrets/lights run at night. Use a <b>Root Combiner</b> to merge two sources, and a <b>Splitter</b> to divide output 3 ways evenly.</p>
+      <p>For a defensive setup: Solar → Large Battery → Splitter → Auto Turrets + lights. Add a <b>Timer/HBHF sensor</b> for automation. Sim your circuit on <a href="https://rustrician.io" target="_blank" rel="noopener">rustrician.io</a> before building.</p>
+    </div>
+
+    <div class="panel">
+      <h3>&#128220; The deep wiki</h3>
+      <p>This app is a fast field companion. The full 280-page Rust knowledge base (monuments, PvP recoil, base designs, raid methods, progression) lives in your Fiiiish Island vault — ask the <b>rust-guru</b> for anything not covered here.</p>
+    </div>
+    <div class="credit">Guide content from the Fiiiish Island vault, current to the Common Ground update (Jul 2026).</div>`;
+}
+
+// ---------------- detail sheet ----------------
+const sheet = $('#sheet'), sheetBody = $('#sheetBody');
+function openSheet(html) { sheetBody.innerHTML = html; sheet.hidden = false; document.body.style.overflow = 'hidden'; }
+function closeSheet() { sheet.hidden = true; document.body.style.overflow = ''; }
+sheet.addEventListener('click', e => { if (e.target.dataset.close !== undefined || e.target.classList.contains('grabber')) closeSheet(); });
+
+// ---------------- PWA ----------------
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+}
+
+boot();
