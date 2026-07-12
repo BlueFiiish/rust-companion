@@ -41,9 +41,10 @@ async function boot() {
     loadJSON('./data/raid.json').then(d => S.raid = d).catch(() => {}),
     loadJSON('./data/recycle.json').then(d => S.recycle = d).catch(() => {}),
     loadJSON('./data/craft.json').then(d => S.craft = d).catch(() => {}),
+    loadJSON('./data/tech.json').then(d => S.tech = d).catch(() => {}),
   ]);
   const start = (location.hash || '#items').slice(1);
-  go(['items', 'raid', 'recycle', 'farm', 'guides'].includes(start) ? start : 'items');
+  go(VIEWS.includes(start) ? start : 'items');
 }
 
 function showLoading() { app.innerHTML = `<div class="loading"><div class="spinner"></div>Loading Rust data…</div>`; }
@@ -52,7 +53,7 @@ function showLoading() { app.innerHTML = `<div class="loading"><div class="spinn
 function bindTabs() {
   $$('.tab').forEach(t => t.addEventListener('click', () => go(t.dataset.view)));
 }
-const VIEWS = ['items', 'raid', 'recycle', 'farm', 'guides'];
+const VIEWS = ['items', 'tech', 'raid', 'recycle', 'farm', 'guides'];
 function go(view) {
   if (!VIEWS.includes(view)) view = 'items';
   closeSheet();
@@ -60,7 +61,7 @@ function go(view) {
   if (location.hash.slice(1) !== view) location.hash = view;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.view === view));
   window.scrollTo(0, 0);
-  ({ items: viewItems, raid: viewRaid, recycle: viewRecycle, farm: viewFarm, guides: viewGuides }[view] || viewItems)();
+  ({ items: viewItems, tech: viewTech, raid: viewRaid, recycle: viewRecycle, farm: viewFarm, guides: viewGuides }[view] || viewItems)();
 }
 window.addEventListener('hashchange', () => {
   const v = location.hash.slice(1);
@@ -132,6 +133,8 @@ const RARITY_COLOR = { None: '#7d766a', Common: '#9aa0a6', Uncommon: '#6ab04c', 
 function openItem(slug) {
   const it = S.items.find(i => i.slug === slug); if (!it) return;
   const rc = RARITY_COLOR[it.rarity] || '#7d766a';
+  let techInfo = null;
+  if (S.tech) for (const t of S.tech.trees) { const n = t.nodes.find(x => x.id === it.image_id); if (n) { techInfo = { level: t.level, total: n.total, cost: n.cost }; break; } }
   openSheet(`
     <div class="grabber"></div>
     <div class="detail-head">
@@ -147,6 +150,7 @@ function openItem(slug) {
       ${it.stackable && it.stackable > 1 ? `<span class="tag"><b>Stack:</b> ${it.stackable}</span>` : ''}
     </div>
     <div class="detail-links">
+      ${techInfo ? `<div class="dl" data-tech="${techInfo.level}" data-techname="${esc(it.name)}">In Tech Tree — <b style="color:var(--amber)">WB${techInfo.level}</b> · ${techInfo.total.toLocaleString()} scrap to unlock <span class="arw">&#127993;</span></div>` : ''}
       <a class="dl" href="https://rusthelp.com/items/${esc(it.slug)}" target="_blank" rel="noopener">View full stats on RustHelp <span class="arw">&#8599;</span></a>
       ${it.category === 'Component' ? `<div class="dl" data-goto="recycle">Recycle yield <span class="arw">&#9851;</span></div>` : ''}
     </div>`);
@@ -154,6 +158,137 @@ function openItem(slug) {
     navigator.clipboard?.writeText(it.shortname); this.classList.add('copied'); this.innerHTML = `<b>Copied!</b> ${esc(it.shortname)}`;
   });
   const gt = $('[data-goto]'); if (gt) gt.addEventListener('click', () => { closeSheet(); go('recycle'); });
+  const tt = $('[data-tech]'); if (tt) tt.addEventListener('click', () => {
+    const lv = +tt.dataset.tech, nm = tt.dataset.techname;
+    closeSheet(); S.techLevel = lv; go('tech');
+    setTimeout(() => { const q = $('#ttq'); if (q) { q.value = nm; techSearch(nm); } }, 60);
+  });
+}
+
+// ================= TECH TREE =================
+const TT = { F: 0.45, TILE: 46, PAD: 30 }; // scale of real in-game coords, node size, padding
+function techKey(level) { return 'rc_tech_wb' + level; }
+function techSet(level) { try { return new Set(JSON.parse(localStorage.getItem(techKey(level)) || '[]')); } catch (e) { return new Set(); } }
+function techSave(level, set) { try { localStorage.setItem(techKey(level), JSON.stringify([...set])); } catch (e) {} }
+
+function viewTech() {
+  const T = S.tech;
+  if (!T) return waitFor('tech', viewTech, 'tech tree');
+  const level = S.techLevel || 1;
+  const tree = T.trees.find(t => t.level === level) || T.trees[0];
+  const mode = S.techMode || 'research';
+  app.innerHTML = `
+    <div class="view-title">Tech Tree</div>
+    <div class="view-sub">The real in-game Workbench research trees. Tap a node to research it &amp; everything it needs — your progress saves for the wipe.</div>
+    <div class="seg" id="wbSeg">
+      ${T.trees.map(t => `<button data-lv="${t.level}" class="${t.level === level ? 'on' : ''}">WB${t.level} <span style="opacity:.6">(${t.count})</span></button>`).join('')}
+    </div>
+    <div class="tt-bar">
+      <div class="tt-stat" id="ttStat"></div>
+      <div class="tt-modes">
+        <button class="tt-mode ${mode === 'research' ? 'on' : ''}" data-mode="research">Research</button>
+        <button class="tt-mode ${mode === 'inspect' ? 'on' : ''}" data-mode="inspect">Inspect</button>
+        <button class="tt-mode reset" id="ttReset">Reset</button>
+      </div>
+    </div>
+    <div class="search" style="margin-bottom:10px"><span>&#128269;</span><input id="ttq" placeholder="Find an item in this tree (e.g. AK)…" autocomplete="off"/></div>
+    <div class="tt-canvas-wrap" id="ttWrap"><div class="tt-canvas" id="ttCanvas"></div></div>
+    <div class="tt-legend">
+      <span><i class="dot done"></i> Researched</span>
+      <span><i class="dot avail"></i> Available</span>
+      <span><i class="dot locked"></i> Locked (needs a prereq)</span>
+    </div>
+    <div class="credit">Exact node layout, costs &amp; prerequisites from rusthelp.com. Research cost by rarity: 15 / 30 / 60 / 120 scrap.</div>`;
+  renderTree(tree, level);
+  $('#wbSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.techLevel = +b.dataset.lv; viewTech(); } });
+  $$('.tt-mode[data-mode]').forEach(b => b.addEventListener('click', () => { S.techMode = b.dataset.mode; $$('.tt-mode[data-mode]').forEach(x => x.classList.toggle('on', x === b)); }));
+  $('#ttReset').addEventListener('click', () => {
+    if (confirm(`Reset all WB${level} research progress?`)) { techSave(level, new Set()); renderTree(tree, level); }
+  });
+  const q = $('#ttq');
+  q.addEventListener('input', () => techSearch(q.value));
+}
+
+function renderTree(tree, level) {
+  const byId = {}; tree.nodes.forEach(n => byId[n.id] = n);
+  tree._byId = byId;
+  const { F, TILE, PAD } = TT;
+  const W = (tree.maxX - tree.minX) * F + PAD * 2 + TILE;
+  const H = (tree.maxY - tree.minY) * F + PAD * 2 + TILE;
+  const px = n => (n.x - tree.minX) * F + PAD;
+  const py = n => (n.y - tree.minY) * F + PAD;
+  const c = TILE / 2;
+  // edges
+  let edges = '';
+  tree.nodes.forEach(n => (n.inputs || []).forEach(pid => {
+    const p = byId[pid]; if (!p) return;
+    edges += `<line class="tt-edge" data-child="${esc(n.id)}" data-parent="${esc(pid)}" x1="${px(p) + c}" y1="${py(p) + c}" x2="${px(n) + c}" y2="${py(n) + c}"/>`;
+  }));
+  // nodes
+  const nodes = tree.nodes.map(n =>
+    `<button class="tt-node" data-id="${esc(n.id)}" style="left:${px(n)}px;top:${py(n)}px;width:${TILE}px;height:${TILE}px" title="${esc(n.name)} — ${n.cost} scrap">
+      <img loading="lazy" src="./img/items/${esc(n.id)}.webp" alt="${esc(n.name)}" onerror="this.style.visibility='hidden'"/>
+      <span class="tt-cost">${n.cost}</span>
+    </button>`).join('');
+  const canvas = $('#ttCanvas');
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  canvas.innerHTML = `<svg class="tt-edges" width="${W}" height="${H}">${edges}</svg>${nodes}`;
+  // interactions
+  canvas.querySelectorAll('.tt-node').forEach(el => {
+    el.addEventListener('click', () => {
+      if ((S.techMode || 'research') === 'inspect') { const n = byId[el.dataset.id]; if (n && n.slug) openItem(n.slug); return; }
+      toggleNode(tree, level, el.dataset.id); updateTree(tree, level);
+    });
+  });
+  updateTree(tree, level);
+}
+
+function toggleNode(tree, level, id) {
+  const set = techSet(level), byId = tree._byId;
+  if (set.has(id)) { // remove it + all descendants
+    const stack = [id];
+    while (stack.length) { const x = stack.pop(); if (set.has(x)) { set.delete(x); (byId[x] ? byId[x].outputs : [] || []).forEach(o => stack.push(o)); } }
+  } else { // add it + all prerequisite ancestors
+    const stack = [id];
+    while (stack.length) { const x = stack.pop(); if (!set.has(x)) { set.add(x); ((byId[x] && byId[x].inputs) || []).forEach(i => stack.push(i)); } }
+  }
+  techSave(level, set);
+}
+
+function updateTree(tree, level) {
+  const set = techSet(level), byId = tree._byId;
+  const canvas = $('#ttCanvas'); if (!canvas) return;
+  let spent = 0;
+  canvas.querySelectorAll('.tt-node').forEach(el => {
+    const n = byId[el.dataset.id]; if (!n) return;
+    const done = set.has(n.id);
+    const avail = done || (n.inputs || []).every(i => set.has(i));
+    el.classList.toggle('done', done);
+    el.classList.toggle('avail', !done && avail);
+    el.classList.toggle('locked', !done && !avail);
+    if (done) spent += n.cost;
+  });
+  canvas.querySelectorAll('.tt-edge').forEach(l => {
+    l.classList.toggle('on', set.has(l.dataset.child) && set.has(l.dataset.parent));
+  });
+  const total = tree.nodes.reduce((a, n) => a + n.cost, 0);
+  const cnt = tree.nodes.filter(n => set.has(n.id)).length;
+  const st = $('#ttStat');
+  if (st) st.innerHTML = `<b>${cnt}</b>/${tree.count} researched · <b class="scrap">${spent.toLocaleString()}</b> scrap spent <span style="color:var(--txt3)">/ ${total.toLocaleString()} full tree</span>`;
+}
+
+function techSearch(q) {
+  q = norm(q).trim();
+  const canvas = $('#ttCanvas'), wrap = $('#ttWrap'); if (!canvas) return;
+  let first = null;
+  canvas.querySelectorAll('.tt-node').forEach(el => {
+    const nm = norm(el.querySelector('img').alt);
+    const hit = q && nm.includes(q);
+    el.classList.toggle('hit', hit);
+    el.classList.toggle('dim', q && !hit);
+    if (hit && !first) first = el;
+  });
+  if (first) wrap.scrollTo({ left: first.offsetLeft - wrap.clientWidth / 2 + TT.TILE, top: first.offsetTop - wrap.clientHeight / 2 + TT.TILE, behavior: 'smooth' });
 }
 
 // ================= RAID =================
