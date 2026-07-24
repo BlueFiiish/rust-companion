@@ -2,7 +2,7 @@
 
 // ---------------- state ----------------
 const S = {
-  items: [], raid: null, recycle: null, craft: null,
+  items: [], raid: null, recycle: null,
   view: 'items', q: '', cat: 'All',
   recycMode: 'monument',
 };
@@ -46,7 +46,6 @@ async function boot() {
   Promise.all([
     loadJSON('./data/raid.json').then(d => S.raid = d).catch(() => {}),
     loadJSON('./data/recycle.json').then(d => S.recycle = d).catch(() => {}),
-    loadJSON('./data/craft.json').then(d => S.craft = d).catch(() => {}),
     loadJSON('./data/tech.json').then(d => S.tech = d).catch(() => {}),
     loadJSON('./data/recipes.json').then(d => S.recipes = d).catch(() => {}),
     loadJSON('./data/wiki.json').then(d => { S.wiki = d; S._wikiByPath = Object.fromEntries(d.pages.map(p => [p.path, p])); }).catch(() => {}),
@@ -90,7 +89,15 @@ function go(view) {
   closeSheet();
   if (typeof scanStop === 'function') scanStop();
   S.view = view;
-  if (location.hash.slice(1) !== view) location.hash = view;
+  // If a sub-view entry (item sheet / wiki article) is on top of the stack,
+  // don't push on top of it — replace it (or consume it) so back lands right.
+  const hst = history.state || {};
+  const sub = (hst.rcSheet ? 1 : 0) + (hst.rcWikiDepth || 0);
+  if (location.hash.slice(1) !== view) {
+    if (sub) location.replace('#' + view); else location.hash = view;
+  } else if (sub) {
+    history.go(-sub);
+  }
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.view === view));
   window.scrollTo(0, 0);
   ({ items: viewItems, tech: viewTech, raid: viewRaid, recycle: viewRecycle, farm: viewFarm, wiki: viewWiki }[view] || viewItems)();
@@ -99,7 +106,24 @@ window.addEventListener('hashchange', () => {
   const v = location.hash.slice(1);
   if (VIEWS.includes(v) && v !== S.view) go(v);
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+// Sub-view history: the item sheet and wiki articles push history entries so the
+// phone back button/back-swipe closes the topmost sub-view instead of leaving the
+// view/app. Plain hash navigation (state without our markers) falls through to the
+// hashchange handler above.
+window.addEventListener('popstate', e => {
+  sheetDismissing = false;
+  const st = e.state || {};
+  if (!sheet.hidden && !st.rcSheet) closeSheet();
+  if ((location.hash.slice(1) || 'items') === 'wiki') {
+    const page = st.rcWiki || null;
+    if (page !== S.wikiPage) {
+      S.wikiPage = page;
+      // if wiki.json hasn't lazy-loaded yet, route through viewWiki's waitFor guard
+      if (S.view === 'wiki') { if (page && S._wikiByPath) { renderWikiPage(page); window.scrollTo(0, 0); } else viewWiki(); }
+    }
+  }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') dismissSheet(); });
 
 // ================= ITEMS =================
 const CATS = ['All', 'Weapon', 'Ammunition', 'Tool', 'Construction', 'Component', 'Electrical', 'Resources', 'Attire', 'Medical', 'Food', 'Traps', 'Items', 'Fun', 'Misc'];
@@ -336,7 +360,7 @@ function toggleNode(tree, level, id) {
   const set = techSet(level), byId = tree._byId;
   if (set.has(id)) { // remove it + all descendants
     const stack = [id];
-    while (stack.length) { const x = stack.pop(); if (set.has(x)) { set.delete(x); (byId[x] ? byId[x].outputs : [] || []).forEach(o => stack.push(o)); } }
+    while (stack.length) { const x = stack.pop(); if (set.has(x)) { set.delete(x); ((byId[x] && byId[x].outputs) || []).forEach(o => stack.push(o)); } }
   } else { // add it + all prerequisite ancestors
     const stack = [id];
     while (stack.length) { const x = stack.pop(); if (!set.has(x)) { set.add(x); ((byId[x] && byId[x].inputs) || []).forEach(i => stack.push(i)); } }
@@ -674,42 +698,6 @@ function predictGenes() {
     </div>`;
 }
 
-// ================= GUIDES =================
-function viewGuides() {
-  const C = S.craft;
-  if (!C) { loadJSON('./data/craft.json').then(d => { S.craft = d; if (S.view === 'guides') viewGuides(); }).catch(() => {}); }
-  const craftRows = C ? C.chain.map(c => `<tr><td><b>${esc(c.item)}</b><div style="color:var(--txt3);font-size:11px">${esc(c.tier)}</div></td><td>${esc(c.recipe)}</td><td style="color:var(--txt2)">${esc(c.note)}</td></tr>`).join('') : '';
-  app.innerHTML = `
-    <div class="view-title">Guides</div>
-    <div class="view-sub">The evergreen stuff — craft chains, fishing, electricity.</div>
-
-    <div class="panel">
-      <h3>&#128163; Explosives craft chains</h3>
-      <div class="note"><b>Explosive protection is capped at 75%</b> (since May 2025) — no base fully stops boom.</div>
-      <div class="scrollx"><table class="t"><thead><tr><th>Item</th><th>Recipe</th><th>Notes</th></tr></thead><tbody>${craftRows || '<tr><td>Loading…</td></tr>'}</tbody></table></div>
-    </div>
-
-    <div class="panel">
-      <h3>&#127907; Fishing</h3>
-      <p>Cast a <b>Handmade Rod</b> (80 scrap at a Fishing Village, or 200 wood + 2 rope) with bait, play the reel mini-game. Fish → raw meat, <b>animal fat → low-grade fuel</b> (the real reason to fish), bone, sometimes scrap.</p>
-      <p><b>Bait ladder:</b> berries/corn (rating 1) → worms/grubs (3–4) → raw meat/small fish (5) → catfish/salmon/roughy/small shark (10). Bootstrap up: catch small fish on worms, use them as bait for the big sellers. <b>Small Shark</b> = most valuable.</p>
-      <p><b>Fish Traps</b> catch passively (~50% per tick). Since Apr 2026, <b>overfishing depletes a spot</b> — rotate piers. Fish Pie gives +50% fishing strength.</p>
-    </div>
-
-    <div class="panel">
-      <h3>&#9889; Electricity basics</h3>
-      <p>Power flows <b>root-combiner style</b> from a source (Small Battery / Solar Panel / Wind Turbine / Test Generator) through wires. Every component has an <b>input</b> and <b>output</b>; watch the <b>power draw</b> — a Solar Panel makes ~7 power in full sun, an Auto Turret draws <b>10</b>.</p>
-      <p><b>Batteries buffer:</b> Small (rusty) stores little; Medium/Large smooth out solar/wind dips. Charge them off solar by day so turrets/lights run at night. Use a <b>Root Combiner</b> to merge two sources, and a <b>Splitter</b> to divide output 3 ways evenly.</p>
-      <p>For a defensive setup: Solar → Large Battery → Splitter → Auto Turrets + lights. Add a <b>Timer/HBHF sensor</b> for automation. Sim your circuit on <a href="https://rustrician.io" target="_blank" rel="noopener">rustrician.io</a> before building.</p>
-    </div>
-
-    <div class="panel">
-      <h3>&#128220; The deep wiki</h3>
-      <p>This app is a fast field companion. The full 280-page Rust knowledge base (monuments, PvP recoil, base designs, raid methods, progression) lives in your Fiiiish Island vault — ask the <b>rust-guru</b> for anything not covered here.</p>
-    </div>
-    <div class="credit">Guide content from the Fiiiish Island vault, current to the Common Ground update (Jul 2026).</div>`;
-}
-
 // ================= WIKI (offline vault knowledge base) =================
 const WIKI_FOLDERS = [
   { k: 'getting-started', n: 'Getting Started', i: '&#129517;' }, { k: 'monuments', n: 'Monuments', i: '&#127981;' },
@@ -731,7 +719,8 @@ function viewWiki() {
     <div class="searchwrap"><div class="search"><span>&#128269;</span><input id="wq" type="search" placeholder="Search the whole wiki&hellip;" autocomplete="off"/></div></div>
     <div id="wikiBody"></div>`;
   $('#wq').addEventListener('input', e => renderWikiIndex(e.target.value));
-  renderWikiIndex('');
+  if (S.wikiSearch) { const q = S.wikiSearch; S.wikiSearch = ''; $('#wq').value = q; renderWikiIndex(q); }
+  else renderWikiIndex('');
 }
 function wikiRow(p) { return `<button class="wiki-row" data-wiki="${esc(p.path)}">${esc(p.title)}<span class="wr-f">${esc(p.folder)}</span></button>`; }
 function renderWikiIndex(q) {
@@ -751,27 +740,43 @@ function renderWikiIndex(q) {
   }
   el.querySelectorAll('[data-wiki]').forEach(a => a.addEventListener('click', () => openWiki(a.dataset.wiki)));
 }
-function openWiki(path) { S.wikiPage = path; window.scrollTo(0, 0); renderWikiPage(path); }
+function openWiki(path) {
+  if (S.wikiPage !== path) { // guard against double-push on re-open of the same page
+    const st = history.state || {};
+    history.pushState({ rcWiki: path, rcWikiDepth: (st.rcWikiDepth || 0) + 1 }, '');
+  }
+  S.wikiPage = path; window.scrollTo(0, 0); renderWikiPage(path);
+}
+// Back to the wiki index, consuming any article history entries we pushed.
+function wikiHome() {
+  const st = history.state;
+  if (st && st.rcWiki) history.go(-(st.rcWikiDepth || 1));
+  else { S.wikiPage = null; viewWiki(); }
+}
 function renderWikiPage(path) {
   const p = S._wikiByPath[path]; if (!p) { S.wikiPage = null; return viewWiki(); }
   app.innerHTML = `
     <button class="wiki-back" id="wikiBack">&lsaquo; All wiki</button>
     <article class="wiki-article">${mdToHtml(p.body)}</article>
     <div class="credit">From your Fiiiish Island vault &middot; projects/rust/${esc(path)}.md</div>`;
-  $('#wikiBack').addEventListener('click', () => { S.wikiPage = null; viewWiki(); });
+  $('#wikiBack').addEventListener('click', wikiHome);
   app.querySelectorAll('[data-wl]').forEach(a => a.addEventListener('click', () => {
-    const t = S.wiki.aliases[a.dataset.wl.toLowerCase()]; if (t) openWiki(t); else { const q = $('#wq'); }
+    const t = S.wiki.aliases[a.dataset.wl.toLowerCase()];
+    if (t) openWiki(t);
+    else { S.wikiSearch = a.dataset.wl; wikiHome(); } // dead link -> fall back to wiki search
   }));
 }
 
 // compact markdown renderer for the vault pages
-function mdEsc(s) { return s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+function mdEsc(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function mdInline(s) {
   s = mdEsc(s);
   s = s.replace(/`([^`]+)`/g, (m, c) => `<code>${c}</code>`);
   s = s.replace(/!\[[^\]]*\]\([^)]+\)/g, '');
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, (m, t, u) => `<a href="${u}" target="_blank" rel="noopener">${t}</a>`);
-  s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, name, disp) => `<a class="wl" data-wl="${mdEsc(name.trim())}">${mdEsc((disp || name).trim())}</a>`);
+  // name/disp were already entity-escaped by mdEsc above (so attribute-safe); re-escaping
+  // would double-encode & ' " and make dataset.wl read back as literal "&#39;" garbage.
+  s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, name, disp) => `<a class="wl" data-wl="${name.trim()}">${(disp || name).trim()}</a>`);
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
   return s;
@@ -811,9 +816,21 @@ function mdToHtml(md) {
 
 // ---------------- detail sheet ----------------
 const sheet = $('#sheet'), sheetBody = $('#sheetBody');
-function openSheet(html) { sheetBody.innerHTML = html; sheet.hidden = false; document.body.style.overflow = 'hidden'; }
+function openSheet(html) {
+  // push one history entry per open (not per re-render) so phone back closes the sheet
+  if (sheet.hidden) history.pushState(Object.assign({}, history.state, { rcSheet: true }), '');
+  sheetBody.innerHTML = html; sheet.hidden = false; document.body.style.overflow = 'hidden';
+}
 function closeSheet() { sheet.hidden = true; document.body.style.overflow = ''; }
-sheet.addEventListener('click', e => { if (e.target.dataset.close !== undefined || e.target.classList.contains('grabber')) closeSheet(); });
+// user-initiated close (backdrop / grabber / Escape): consume the pushed entry via back()
+// history.back() is async — the one-shot flag (cleared in popstate) stops a second
+// Escape/backdrop before popstate lands from popping a REAL history entry.
+let sheetDismissing = false;
+function dismissSheet() {
+  if (sheet.hidden || sheetDismissing) return;
+  if (history.state && history.state.rcSheet) { sheetDismissing = true; history.back(); } else closeSheet();
+}
+sheet.addEventListener('click', e => { if (e.target.dataset.close !== undefined || e.target.classList.contains('grabber')) dismissSheet(); });
 
 // ---------------- PWA ----------------
 if ('serviceWorker' in navigator) {

@@ -1,5 +1,5 @@
-// Rust Companion service worker — offline app shell + runtime image cache.
-const VERSION = 'rc-v12';
+﻿// Rust Companion service worker â€” offline app shell + runtime image cache.
+const VERSION = 'rc-9ef89a66';
 const SHELL = VERSION + '-shell';
 const IMGS = VERSION + '-img';
 const PRECACHE = [
@@ -10,7 +10,6 @@ const PRECACHE = [
   './data/items.json',
   './data/raid.json',
   './data/recycle.json',
-  './data/craft.json',
   './data/tech.json',
   './data/recipes.json',
   './data/wiki.json',
@@ -46,7 +45,7 @@ self.addEventListener('fetch', e => {
         const copy = res.clone();
         caches.open(IMGS).then(c => c.put(req, copy));
         return res;
-      }).catch(() => hit))
+      }).catch(() => Response.error()))
     );
     return;
   }
