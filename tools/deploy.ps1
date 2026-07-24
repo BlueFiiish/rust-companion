@@ -73,7 +73,7 @@ $Version = "rc-" + $digest.Substring(0, 8)
 Write-Host ("Source files hashed: " + $srcFiles.Count + "  ->  VERSION " + $Version)
 
 # ---- 3) mirror app/ into the clone ----
-robocopy $AppDir $Clone /MIR /XD (Join-Path $Clone ".git") /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy $AppDir $Clone /MIR /XD (Join-Path $Clone ".git") __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw ("robocopy failed (exit " + $LASTEXITCODE + ")") }
 
 # ---- 4) stamp the service-worker version in the clone ----
