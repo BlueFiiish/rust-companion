@@ -1,5 +1,5 @@
 ﻿// Rust Companion service worker â€” offline app shell + runtime image cache.
-const VERSION = 'rc-9ef89a66';
+const VERSION = 'rc-24ed7104';
 const SHELL = VERSION + '-shell';
 const IMGS = VERSION + '-img';
 const PRECACHE = [
